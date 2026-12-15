@@ -22,7 +22,7 @@ def closed_loop_score(episode: dict) -> float:
     hard_b = int(episode.get("hard_brakes", 0))
     penalty = (0.7 ** stop_v) * (0.8 ** near_m) * (0.9 ** hard_b)
     raw = prog * penalty
-    return float(max(0.0, raw - 0.25)) if bool(episode.get("collided", False)) else float(raw)
+    return 0.0 if bool(episode.get("collided", False)) else float(raw)
 
 
 def open_loop_ade(pred_trajs: np.ndarray, gt_trajs: np.ndarray) -> float:
@@ -31,7 +31,13 @@ def open_loop_ade(pred_trajs: np.ndarray, gt_trajs: np.ndarray) -> float:
     Với quỹ đạo dọc 1 chiều (N, H), khoảng cách L2 tại mỗi mốc h chính là `|pred[i, h] - gt[i, h]|`
     (nếu đầu vào 2 chiều (N, H, 2) thì là chuẩn Euclid dọc trục cuối). Hàm hỗ trợ cả (N, H) và (N, H, D).
     """
-    raise NotImplementedError("TODO CP2: open_loop_ade")
+    pred, gt = np.asarray(pred_trajs, dtype=float), np.asarray(gt_trajs, dtype=float)
+    if pred.shape != gt.shape:
+        raise ValueError("Quỹ đạo dự đoán và thực tế phải cùng kích thước")
+    if pred.ndim not in (2, 3) or pred.size == 0:
+        raise ValueError("Quỹ đạo phải có dạng (N,H) hoặc (N,H,D), không rỗng")
+    distances = np.abs(pred - gt) if pred.ndim == 2 else np.linalg.norm(pred - gt, axis=-1)
+    return float(np.mean(distances))
 
 
 def _average_ranks(values: np.ndarray) -> np.ndarray:
@@ -65,4 +71,18 @@ def rank_reversal_summary(
         - "spearman_goodness_corr" : tương quan hạng Spearman trong [-1, 1] giữa độ tốt vòng hở (hạng 1 tốt nhất)
                                      và độ tốt vòng kín (hạng 1 tốt nhất). Giá trị âm hoặc gần 0 cho thấy hai bảng lệch nhau!
     """
-    raise NotImplementedError("TODO CP2: rank_reversal_summary")
+    names = sorted(open_loop_l2.keys() & closed_loop_scores.keys())
+    if not names:
+        raise ValueError("Cần ít nhất một planner chung")
+    ol = sorted(names, key=lambda n: (float(open_loop_l2[n]), n))
+    cl = sorted(names, key=lambda n: (-float(closed_loop_scores[n]), n))
+    ro = _average_ranks(np.asarray([open_loop_l2[n] for n in names], dtype=float))
+    # Hạng tăng dần theo mức tốt: điểm vòng kín cao hơn tương ứng hạng tốt hơn.
+    rc = _average_ranks(np.asarray([-closed_loop_scores[n] for n in names], dtype=float))
+    if len(names) < 2 or np.std(ro) == 0 or np.std(rc) == 0:
+        corr = 0.0 if len(names) > 1 else 1.0
+    else:
+        corr = float(np.corrcoef(ro, rc)[0, 1])
+    return {"open_loop_ranking": ol, "closed_loop_ranking": cl,
+            "open_loop_winner": ol[0], "closed_loop_winner": cl[0],
+            "winner_reversed": ol[0] != cl[0], "spearman_goodness_corr": corr}
